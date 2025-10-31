@@ -26,7 +26,7 @@ export const Header: React.FC<Props> = ({ className }) => {
 
   const activeItems = cartItems.filter(item => !postponedItems.includes(item.id));
   const activeTotalAmount = activeItems.reduce((sum, item) => sum + item.price, 0);
-  const { discount, setDiscount } = useDiscount();
+  const { discount, applyDiscount, resetDiscount } = useDiscount();
 
   const pathname = usePathname();
   const isPremiumPage = pathname?.startsWith('/premium');
@@ -98,8 +98,8 @@ useEffect(() => {
 
   useEffect(() => {
     const d = localStorage.getItem("discount");
-    if (d) setDiscount(parseFloat(d));
-    else setDiscount(0);
+    if (d) applyDiscount(parseFloat(d));
+    else resetDiscount();
   }, []);
 
   return (
@@ -141,7 +141,7 @@ useEffect(() => {
                     <DoorClosed size={16} className="group-hover:hidden transition-all duration-200" />
                     <DoorOpen size={16} className="hidden group-hover:block transition-all duration-200" />
                   </div>
-                  Зарегистрироваться
+                  Войти
                 </Button>
               </Link>
             )}

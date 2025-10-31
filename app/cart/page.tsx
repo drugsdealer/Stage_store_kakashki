@@ -7,13 +7,38 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { Trash2, ShoppingBag } from "lucide-react";
 import { motion } from "framer-motion";
-import { Product, products } from "@/data/products";
 import { useToast } from "@/components/ui/use-toast";
 import dynamic from "next/dynamic";
+import { useUser } from "@/user/UserContext";
+import { useRouter } from "next/navigation";
+
+// --- Local Product shape (API-backed) ---
+type Product = {
+  id: number;
+  name: string;
+  price?: number | null;
+  imageUrl?: string | null;
+  images?: string[];
+  premium?: boolean;
+  badge?: string | null;
+  category?: string | null;
+  tags?: string[] | null;
+  sizes?: any;
+};
+
+// Heuristic: determine "premium" tagging from available fields
+const isPremiumProduct = (obj: any) =>
+  !!(obj?.premium || obj?.badge === 'EXCLUSIVE' || obj?.category === 'premium' || obj?.tags?.includes?.('premium'));
+
+function setCookie(name: string, value: string, maxAgeSec = 1800) {
+  try {
+    document.cookie = `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAgeSec}; SameSite=Lax`;
+  } catch {}
+}
 
 export default function CartPage() {
   const { cartItems, removeFromCart, postponedItems, setPostponedItems, togglePostponed } = useCart();
-  const { discount, setDiscount, resetDiscount } = useDiscount();
+  const { discount, applyDiscount, resetDiscount } = useDiscount();
   const { showToast } = useToast();
 
   const [promoCode, setPromoCode] = useState('');
@@ -24,6 +49,9 @@ export default function CartPage() {
   const [loadingRecent, setLoadingRecent] = useState(true);
   const [showCheckout, setShowCheckout] = useState(false);
   const [hasCheckoutData, setHasCheckoutData] = useState(false);
+  const { user } = useUser();
+  const router = useRouter();
+  const [posting, setPosting] = useState(false);
   useEffect(() => {
     const savedCheckout = localStorage.getItem("checkoutState");
     if (savedCheckout) {
@@ -32,11 +60,7 @@ export default function CartPage() {
   }, []);
   const CheckoutModal = dynamic(() => import("@/components/CheckoutModal"), { ssr: false });
 
-  // Определяем премиум-товар по данным каталога
-  const isPremiumProduct = (id: number) => {
-    const src = products.find(p => p.id === id) as any;
-    return !!(src?.isPremium || src?.premium || src?.category === 'premium' || src?.tags?.includes?.('premium'));
-  };
+  // Определение premium вынесено в isPremiumProduct(obj) выше
 
   const handleRemove = (index: number) => {
     const item = cartItems[index];
@@ -48,16 +72,39 @@ export default function CartPage() {
   };
 
 useEffect(() => {
-  const viewedIds = JSON.parse(localStorage.getItem("recentlyViewed") || "[]");
-  const viewedProducts = viewedIds
-    .map((id: number) => products.find(p => p.id === id))
-    .filter((p: Product | undefined): p is Product => !!p)
-    .slice(0, 6);
-
-  setRecentProducts(viewedProducts);
-  setTimeout(() => {
-    setLoadingRecent(false);
-  }, 800);
+  (async () => {
+    try {
+      const raw = localStorage.getItem("recentlyViewed") || "[]";
+      const ids = JSON.parse(raw);
+      const list: number[] = Array.isArray(ids) ? ids.filter((v) => Number.isFinite(v)) : [];
+      if (!list.length) {
+        setRecentProducts([]);
+        setLoadingRecent(false);
+        return;
+      }
+      // Берём первые 6 и тянем по одному через /api/products/[id]
+      const first = list.slice(0, 6);
+      const results = await Promise.all(
+        first.map(async (id: number) => {
+          try {
+            const res = await fetch(`/api/products/${id}`, { cache: 'no-store' });
+            if (!res.ok) return null;
+            const data = await res.json().catch(() => null);
+            // допускаем форму { product } или сам объект
+            return (data && (data.product || data)) || null;
+          } catch {
+            return null;
+          }
+        })
+      );
+      const items = results.filter(Boolean) as Product[];
+      setRecentProducts(items);
+    } catch {
+      setRecentProducts([]);
+    } finally {
+      setTimeout(() => setLoadingRecent(false), 300);
+    }
+  })();
 }, []);
 
   // Загрузка состояния промокода
@@ -68,7 +115,7 @@ useEffect(() => {
     if (storedPromo && storedDiscount && !applied) {
       setPromoCode(storedPromo);
       setApplied(true);
-      setDiscount(parseFloat(storedDiscount));
+      applyDiscount(parseFloat(storedDiscount));
     }
   }, []);
 
@@ -82,8 +129,8 @@ useEffect(() => {
 
   // Применение промокода
   const handleApplyPromo = () => {
-    if (promoCode.trim().toLowerCase() === "stage10", "zelenskiypidor10") {
-      setDiscount(0.1);
+    if (["stage10"].includes(promoCode.trim().toLowerCase())) {
+      applyDiscount(0.1);
       localStorage.setItem("promoCode", promoCode);
       setApplied(true);
       setPromoError(false);
@@ -95,8 +142,178 @@ useEffect(() => {
   };
 
   const activeCartItems = cartItems.filter(item => !postponedItems.includes(item.id));
-  const total = activeCartItems.reduce((sum, item) => sum + item.price, 0);
+  const total = activeCartItems.reduce((sum, item) => {
+    const unitPrice =
+      item?.finalPrice ??
+      item?.priceAfterDiscount ??
+      item?.discountPrice ??
+      item?.salePrice ??
+      (
+        item?.origPrice && item?.discountPercent
+          ? Math.round((item.origPrice * (100 - item.discountPercent * 100)) / 100)
+          : item?.price
+      );
+    return sum + (unitPrice ?? 0);
+  }, 0);
   const discountedTotal = total * (1 - discount);
+
+  const openCheckout = () => {
+    try {
+      const draft = {
+        items: activeCartItems.map((it: any) => ({
+          productId: it.id,
+          name: it.name,
+          size: (it as any).size ?? null,
+          quantity: (it as any).quantity ?? 1,
+          // сохраняем уже уценённую цену (с учётом промо-скидки) для оплаты
+          price: Math.max(0, Math.round((Number(it.price) || 0) * (1 - discount))),
+          // опционально — сохраняем исходную цену и процент скидки для возможного отображения
+          origPrice: Number(it.price) || 0,
+          discountPercent: discount,
+          image:
+            (it as any).image ||
+            (it as any).imageUrl ||
+            ((it as any).images && (it as any).images[0]) ||
+            null,
+        })),
+        totals: {
+          subtotal: total,
+          discount,
+          total: discountedTotal,
+        },
+        customer: {
+          fullName: (user as any)?.fullName ?? (user as any)?.name ?? "",
+          email: (user as any)?.email ?? "",
+          phone: (user as any)?.phone ?? "",
+          address: (user as any)?.address ?? "",
+        },
+        createdAt: Date.now(),
+      };
+      localStorage.setItem("checkoutState", JSON.stringify(draft));
+      setHasCheckoutData(true);
+      console.debug("[cart] checkoutState saved", draft);
+    } catch (e) {
+      console.error("[cart] failed to save checkoutState", e);
+    }
+    setShowCheckout(true);
+  };
+
+  const startCheckout = async () => {
+    if (posting) return;
+
+    const active = activeCartItems;
+    if (!active.length) {
+      showToast({ title: "Корзина пуста", details: "Добавьте товары для оформления заказа" });
+      return;
+    }
+
+    const customer = {
+      fullName: (user as any)?.fullName ?? (user as any)?.name ?? "",
+      email: (user as any)?.email ?? "",
+      phone: (user as any)?.phone ?? "",
+      address: (user as any)?.address ?? "",
+    };
+
+    const draft = {
+      items: active.map((it: any) => ({
+        productId: it.id,
+        name: it.name,
+        size: (it as any).size ?? null,
+        quantity: (it as any).quantity ?? 1,
+        price: Number(it.price) || 0,
+        image:
+          (it as any).image ||
+          (it as any).imageUrl ||
+          ((it as any).images && (it as any).images[0]) ||
+          null,
+      })),
+      totals: { subtotal: total, discount, total: discountedTotal },
+      customer,
+      createdAt: Date.now(),
+    };
+
+    try {
+      localStorage.setItem("checkoutState", JSON.stringify(draft));
+    } catch {}
+
+    if (!customer.fullName || !customer.email || !customer.phone || !customer.address) {
+      setShowCheckout(true);
+      return;
+    }
+
+    try {
+      setPosting(true);
+      const res = await fetch("/api/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: 'include',
+        body: JSON.stringify({
+          items: active.map((it: any) => ({
+            productId: it.id,
+            name: it.name,
+            // отправляем уценённую цену на бэкенд, чтобы заказ оплачивался со скидкой
+            price: Math.max(0, Math.round((Number(it.price) || 0) * (1 - discount))),
+            origPrice: Number(it.price) || 0,
+            discountPercent: discount,
+            quantity: Number((it as any).quantity ?? 1),
+            size: (it as any).size ?? null,
+            image:
+              (it as any).image ||
+              (it as any).imageUrl ||
+              ((it as any).images && (it as any).images[0]) ||
+              null,
+          })),
+          fullName: customer.fullName,
+          email: customer.email,
+          phone: customer.phone,
+          address: customer.address,
+          comment: "",
+          promo: {
+            percent: discount
+          },
+        }),
+      });
+
+      const data = await res.json().catch(() => ({} as any));
+      if (!res.ok || !data?.orderId) {
+        console.error("[cart] checkout failed", { status: res.status, data });
+        showToast({ title: "Ошибка оформления", details: data?.message || "Попробуйте чуть позже" });
+        return;
+      }
+
+      // Persist order id/token in multiple client-visible cookies for compatibility with mock-bank
+      try {
+        const orderIdStr = String(data.orderId);
+        const expiry = 60 * 30; // 30 minutes
+
+        // main ids
+        setCookie('order_id', orderIdStr, expiry);
+        setCookie('pending_order_id', orderIdStr, expiry);
+        setCookie('orderId', orderIdStr, expiry);
+        // some UIs read "oid" or "last_order_id"
+        setCookie('oid', orderIdStr, expiry);
+        setCookie('last_order_id', orderIdStr, expiry);
+
+        // token alias (non-HttpOnly), API may also set a secure HttpOnly one
+        if (data?.token) {
+          setCookie('order_token', String(data.token), 60 * 60 * 24 * 30);
+        }
+      } catch {}
+
+      // also keep in web storage for same-tab access
+      try {
+        sessionStorage.setItem('last_order_id', String(data.orderId));
+        localStorage.setItem('last_order_id', String(data.orderId));
+      } catch {}
+
+      // give the browser a microtask to flush cookies before navigation
+      await new Promise((r) => setTimeout(r, 0));
+
+      router.push(`/mock-bank?orderId=${data.orderId}`);
+    } finally {
+      setPosting(false);
+    }
+  };
 
   return (
     <div className="max-w-6xl mx-auto py-12 px-4">
@@ -133,7 +350,7 @@ useEffect(() => {
                       <div className="group border rounded-xl overflow-hidden shadow hover:shadow-lg transition-all bg-white hover:ring-2 hover:ring-gray-300">
                         <div className="relative w-full h-48 bg-gray-100">
                           <Image
-                            src={item.images[0]}
+                            src={item.images?.[0] || item.imageUrl || "/img/placeholder.png"}
                             alt={item.name}
                             fill
                             className="object-cover object-center group-hover:scale-105 transition-transform duration-300"
@@ -141,17 +358,17 @@ useEffect(() => {
                         </div>
                         <div className="p-3">
                           <h3 title={item.name} className="text-sm font-semibold text-gray-800 group-hover:text-black truncate">
-                            {isPremiumProduct(item.id) && <span className="text-black mr-1" aria-label="premium">★</span>}
+                            {isPremiumProduct(item) && <span className="text-black mr-1" aria-label="premium">★</span>}
                             {item.name}
                           </h3>
                           <p className="text-sm text-gray-500 mt-1">
                             {(() => {
                               const sizes = (item as any)?.sizes;
                               if (sizes?.prices) {
-                               const minPrice = Math.min(...Object.values(sizes.prices) as number[]);
+                                const minPrice = Math.min(...Object.values(sizes.prices) as number[]);
                                 return `от ${minPrice.toLocaleString('ru-RU')}₽`;
                               }
-                              return `${item.price.toLocaleString('ru-RU')}₽`;
+                              return `${Number(item.price ?? 0).toLocaleString('ru-RU')}₽`;
                             })()}
                           </p>
                         </div>
@@ -184,7 +401,12 @@ useEffect(() => {
                   <div className="relative w-24 h-24 flex-shrink-0">
                     
                     <Image
-                      src={item.image}
+                      src={
+                        (item as any).image ||
+                        (item as any).imageUrl ||
+                        ((item as any).images && (item as any).images[0]) ||
+                        "/img/placeholder.png"
+                      }
                       alt={item.name}
                       fill
                       className="object-cover rounded"
@@ -198,7 +420,7 @@ useEffect(() => {
                       >
                         {item.name}
                       </h3>
-                      {isPremiumProduct(item.id) && (
+                      {isPremiumProduct(item) && (
                         <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-black text-white border border-black/20">
                           <span aria-hidden>★</span>
                           <span className="hidden sm:inline">Premium</span>
@@ -333,8 +555,9 @@ useEffect(() => {
                 )}
               </div>
               <button
-                onClick={() => setShowCheckout(true)}
-                className="group relative px-5 py-2.5 bg-black text-white rounded-lg text-sm font-medium flex items-center gap-2 transition-all duration-300"
+                onClick={startCheckout}
+                disabled={posting}
+                className="group relative px-5 py-2.5 bg-black text-white rounded-lg text-sm font-medium flex items-center gap-2 transition-all duration-300 disabled:opacity-60 disabled:pointer-events-none"
               >
                 <span>{hasCheckoutData ? "Продолжить оформление" : "Перейти к оформлению"}</span>
                 <span className="opacity-0 group-hover:opacity-100 translate-x-1 group-hover:translate-x-0 transition-all duration-300">

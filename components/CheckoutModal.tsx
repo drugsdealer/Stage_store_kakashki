@@ -2,11 +2,12 @@
 
 import { useRouter } from "next/navigation";
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { YMaps, Map, Placemark } from "@pbe/react-yandex-maps";
+import { YMaps, Map as YMap, Placemark } from "@pbe/react-yandex-maps";
 import { motion, AnimatePresence } from "framer-motion";
 import { CheckCircle, XCircle, User, ClipboardCheck, CreditCard, Smile, ShoppingCart } from "lucide-react";
 import { useCart } from "@/context/CartContext";
 import { useUser } from "@/user/UserContext";
+import { useDiscount } from "@/context/DiscountContext";
 
 const steps = ["ФИО", "Подтверждение", "Оплата", "Ответ"];
 
@@ -16,10 +17,372 @@ export default function CheckoutModal({ visible, onClose }: { visible: boolean, 
   const router = useRouter();
   const [error, setError] = useState(false);
 
+  // ——— Checkout helpers ———
+  type CheckoutItem = {
+    productItemId?: number | null;
+    productId?: number | null;
+    quantity: number;
+    price?: number;
+  };
+
+  const [paying, setPaying] = useState(false);
+
+  
+  const cartCtx: any = useCart();
+  const { discount } = useDiscount();
+  const cartItems = cartCtx?.cartItems ?? [];
+  const { user, login, logout } = useUser();
+
+  const isSaved = (it: any) =>
+    Boolean(it?.saved === true || it?.isSaved === true || it?.deferred === true || it?.status === 'saved');
+
+  const activeCartItems = useMemo(() => (cartItems as any[]).filter((i) => !isSaved(i)), [cartItems]);
+  // Учитываем скидки при расчёте цены позиции
+  const num = (v: any) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : NaN;
+  };
+  const getUnitPrice = (it: any) => {
+    const q = num(it?.quantity) || 1;
+
+    const n = (v: any) => {
+      const numVal = Number(v);
+      return Number.isFinite(numVal) ? numVal : NaN;
+    };
+
+    // Попытка взять финальную цену
+    const final = n(it?.finalPrice ?? it?.priceAfterDiscount ?? it?.discountPrice ?? it?.salePrice);
+    if (Number.isFinite(final)) return final;
+
+    // Попытка рассчитать вручную из оригинальной цены и процента скидки
+    const orig = n(it?.origPrice ?? it?.originalPrice ?? it?.basePrice ?? it?.oldPrice);
+    const perc = n(it?.discountPercent ?? it?.discount);
+    if (Number.isFinite(orig) && Number.isFinite(perc) && perc > 0) {
+      return Math.round((orig * (100 - perc)) / 100);
+    }
+
+    // Попытка взять обычную цену
+    const rawPrice = n(it?.price);
+    if (Number.isFinite(rawPrice)) return rawPrice;
+
+    // Последний fallback — оригинальная цена
+    if (Number.isFinite(orig)) return orig;
+
+    return 0;
+  };
+  const activeCount = useMemo(() => activeCartItems.length, [activeCartItems]);
+  const activeTotal = useMemo(
+    () => activeCartItems.reduce((sum: number, it: any) => {
+      const q = num(it?.quantity) || 1;
+      const unit = getUnitPrice(it);
+      return sum + unit * q;
+    }, 0),
+    [activeCartItems]
+  );
+  const discountedTotal = useMemo(() => {
+    const subtotal = activeTotal;
+    const discounted = discount > 0 ? subtotal * (1 - discount) : subtotal;
+    return Math.max(0, +discounted.toFixed(2));
+  }, [activeTotal, discount]);
+
+  /**
+   * Строим позиции из корзины (без сетевых запросов).
+   * Собирает productItemId и productId, даже если вариант отсутствует.
+   */
+  const buildCheckoutItemsSync = (): (CheckoutItem & { _raw?: any })[] => {
+    const result: (CheckoutItem & { _raw?: any })[] = [];
+    for (const it of activeCartItems as any[]) {
+      const rawId =
+        (it as any)?.productItemId ??
+        (it as any)?.variantId ??
+        (it as any)?.itemId ??
+        (it as any)?.skuId ??
+        null;
+
+      const rawProductId =
+        (it as any)?.productId ??
+        (it as any)?.product?.id ??
+        (it as any)?.id ??
+        (it as any)?.product?.productId ??
+        null;
+
+      const qty = Number((it as any)?.quantity ?? 1);
+      const price = Number((it as any)?.price);
+
+      const productItemIdNum = rawId != null ? Number(rawId) : NaN;
+      const productIdNum = rawProductId != null ? Number(rawProductId) : NaN;
+
+      result.push({
+        productItemId: Number.isFinite(productItemIdNum) ? productItemIdNum : null,
+        productId: Number.isFinite(productIdNum) ? productIdNum : null,
+        quantity: Number.isFinite(qty) && qty > 0 ? qty : 1,
+        price: Number.isFinite(price) ? price : undefined,
+        _raw: it,
+      });
+    }
+    return result;
+  };
+
+  /**
+   * Если у позиций нет productItemId, пытаемся вычислить его по productId + size через /api/products/[id].
+   * На сервере обычно лежит разрез: Product -> ProductItem(sizeLabel).
+   * Функция стала более «толстой»: она понимает разные варианты схемы ответа
+   * и пытается найти id варианта даже при отличающихся названиях полей.
+   */
+  const resolveMissingProductItemIds = async (items: (CheckoutItem & { _raw?: any })[]) => {
+    const toNum = (v: any) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : NaN;
+    };
+
+    const norm = (s: string) => s.trim().toLowerCase();
+
+    const toResolve = items.filter(
+      (i) => !(typeof i.productItemId === 'number' && Number.isFinite(i.productItemId))
+    );
+    if (!toResolve.length) return items;
+
+    // Группируем по productId, чтобы не дергать один и тот же продукт много раз
+    const groups = new Map<number, { idx: number; item: CheckoutItem & { _raw?: any } }[]>();
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const i = items[idx];
+      if (typeof i.productItemId === 'number' && Number.isFinite(i.productItemId)) continue;
+
+      const raw = i._raw || {};
+      const productId = toNum(
+        (raw as any)?.productId ??
+          (raw as any)?.product?.id ??
+          (raw as any)?.id ??
+          (raw as any)?.product?.productId ??
+          i.productId ??
+          NaN
+      );
+
+      if (!Number.isFinite(productId)) continue;
+
+      // Сохраняем productId в сам элемент, чтобы fallback мог уйти с ним
+      i.productId = productId;
+
+      const arr = groups.get(productId) || [];
+      arr.push({ idx, item: i });
+      groups.set(productId, arr);
+    }
+
+    // тянем продукты и ищем нужные размеры
+    for (const [productId, list] of Array.from(groups.entries())) {
+      try {
+        const res = await fetch(`/api/products/${productId}`, { cache: 'no-store', credentials: 'include' });
+        if (!res.ok) throw new Error(`GET /api/products/${productId} -> ${res.status}`);
+        const data = await res.json().catch(() => ({} as any));
+
+        // Поддерживаем несколько возможных полей с вариантами
+        let variants: any[] = [];
+        const pushAll = (arr: any) => {
+          if (Array.isArray(arr)) variants.push(...arr);
+        };
+        pushAll(data?.product?.items);
+        pushAll(data?.product?.productItems);
+        pushAll(data?.items);
+        pushAll(data?.productItems);
+        pushAll(data?.product?.variants);
+
+        // На всякий случай фильтруем от пустых
+        variants = variants.filter(Boolean);
+
+        if (!variants.length) {
+          console.warn('[checkout] product has no variants', { productId, data });
+          continue;
+        }
+
+        for (const { idx, item } of list) {
+          const raw = item._raw || {};
+          const sizeLabelRaw =
+            (raw as any)?.sizeLabel ??
+            (raw as any)?.size ??
+            (raw as any)?.selectedSize ??
+            (raw as any)?.variant?.size ??
+            null;
+
+          const want = sizeLabelRaw ? norm(String(sizeLabelRaw)) : '';
+          const wantDigits = want.replace(/\D/g, '');
+
+          const getLabel = (v: any): string => {
+            const cand =
+              v?.sizeLabel ??
+              v?.label ??
+              v?.name ??
+              v?.size?.label ??
+              v?.sizeCl?.label ??
+              '';
+            return norm(String(cand));
+          };
+
+          let match: any = null;
+          if (want) {
+            match = variants.find((v) => {
+              const lbl = getLabel(v);
+              if (!lbl) return false;
+              if (lbl === want) return true;
+              // Без пробелов
+              if (lbl.replace(/\s+/g, '') === want.replace(/\s+/g, '')) return true;
+              // Только цифры
+              const lblDigits = lbl.replace(/\D/g, '');
+              if (wantDigits && lblDigits && lblDigits === wantDigits) return true;
+              return false;
+            });
+          }
+
+          // запасной вариант — берём первый
+          if (!match && variants.length > 0) {
+            match = variants[0];
+          }
+
+          // Вынимаем id из разных возможных полей
+          let resolvedId = toNum(
+            match?.id ??
+              match?.productItemId ??
+              match?.itemId ??
+              match?.variantId ??
+              match?.product_item_id ??
+              match?.productitemid
+          );
+
+          // Ещё одна попытка — найти любое поле, оканчивающееся на `id`
+          if (!Number.isFinite(resolvedId) && match && typeof match === 'object') {
+            for (const k of Object.keys(match)) {
+              if (/id$/i.test(k)) {
+                const n = toNum((match as any)[k]);
+                if (Number.isFinite(n)) {
+                  resolvedId = n;
+                  break;
+                }
+              }
+            }
+          }
+
+          if (Number.isFinite(resolvedId)) {
+            items[idx].productItemId = resolvedId;
+          } else {
+            console.warn('[checkout] could not resolve variant id', { productId, match, raw });
+          }
+        }
+      } catch (e) {
+        console.warn('[checkout] resolveMissingProductItemIds failed for product', productId, e);
+      }
+    }
+    return items;
+  };
+
+  const handlePay = async (method: 'sbp' | 'card') => {
+    if (paying) return;
+    setPaying(true);
+    try {
+      // 1) Собираем и доопределяем позиции
+      let items = buildCheckoutItemsSync();
+      items = await resolveMissingProductItemIds(items);
+
+      // 2) Отбрасываем то, что так и не удалось доопределить
+      const ready = items.filter(
+        (i) =>
+          (typeof i.productItemId === 'number' && Number.isFinite(i.productItemId)) ||
+          (typeof i.productId === 'number' && Number.isFinite(i.productId))
+      );
+      if (!ready.length) {
+        console.error('[checkout] nothing to send, unresolved items', { cartItems, items });
+        setError(true);
+        alert('Некорректные товары в корзине');
+        return;
+      }
+
+      // 3) Формируем полезную нагрузку
+      const payload = {
+        items: ready.map((it: any) => {
+          const { productItemId, productId, quantity, _raw } = it || {};
+          const raw: any = _raw || {};
+          const base: any = { quantity };
+          // Используем getUnitPrice для цены
+          base.price = getUnitPrice(raw);
+          if (typeof productItemId === 'number' && Number.isFinite(productItemId)) {
+            base.productItemId = productItemId;
+          } else if (typeof productId === 'number' && Number.isFinite(productId)) {
+            base.productId = productId;
+          }
+          const orig = Number(raw?.origPrice);
+          const disc = Number(raw?.discountPercent ?? raw?.discount);
+          if (Number.isFinite(orig)) base.origPrice = orig;
+          if (Number.isFinite(disc)) base.discountPercent = disc;
+          if (typeof raw?.name === 'string') base.name = raw.name;
+          if (typeof raw?.brandLogo === 'string') base.brandLogo = raw.brandLogo;
+          return base;
+        }),
+        address: address || '',
+        phone: phone || '',
+        fullName: fio || '',
+        email: email || '',
+        method,
+      };
+
+      // 4) Делаем запрос
+      const res = await fetch('/api/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        console.error('[checkout] failed:', res.status, text);
+        setError(true);
+        alert('Ошибка создания заказа: ' + res.status);
+        return;
+      }
+
+      // 5) Разбираем ответ
+      const data = await res.json().catch(() => ({} as any));
+      const orderId = data?.orderId ?? data?.id;
+      const token = data?.token;
+
+      try { localStorage.removeItem('checkoutState'); } catch {}
+
+      if (orderId) {
+        try {
+          document.cookie = `last_order_id=${orderId}; Max-Age=900; Path=/`;
+          localStorage.setItem('pendingPurchasedScope', 'active-only');
+        } catch {}
+        router.push(`/mock-bank?orderId=${orderId}`);
+        return;
+      }
+      if (token) {
+        try { localStorage.setItem('pendingPurchasedScope', 'active-only'); } catch {}
+        router.push(`/mock-bank?token=${encodeURIComponent(token)}`);
+        return;
+      }
+
+      alert('Не удалось получить номер заказа. Попробуйте ещё раз.');
+    } catch (e) {
+      console.error('[checkout] exception:', e);
+      setError(true);
+      alert('Не удалось оформить заказ. Попробуйте еще раз.');
+    } finally {
+      setPaying(false);
+    }
+  };
+
   useEffect(() => {
     const queryStatus = new URLSearchParams(window.location.search).get("status");
     if (queryStatus === "success") {
       setStep(3); // Перейти на шаг "Ответ"
+      try {
+        if (cartCtx?.clearActive) cartCtx.clearActive();
+        else if (cartCtx?.removePurchased) cartCtx.removePurchased();
+        else if (cartCtx?.setCartItems) {
+          const onlySaved = (cartItems as any[]).filter((i: any) => isSaved(i));
+          cartCtx.setCartItems(onlySaved);
+        }
+        localStorage.removeItem('pendingPurchasedScope');
+      } catch {}
     } else if (queryStatus === "failed") {
       setError(true); // Показать ошибку
       setStep(3);
@@ -41,8 +404,6 @@ export default function CheckoutModal({ visible, onClose }: { visible: boolean, 
   const [showRussiaInfo, setShowRussiaInfo] = useState(false);
 
   const [showDetails, setShowDetails] = useState(false);
-  const { cartItems } = useCart();
-  const { user, login, logout } = useUser();
 
   const [orderId, setOrderId] = useState(() => {
     const saved = localStorage.getItem("orderId");
@@ -71,9 +432,9 @@ export default function CheckoutModal({ visible, onClose }: { visible: boolean, 
   }, []);
   useEffect(() => {
     if (user && !user.isGuest) {
-      setFio(user.name);
-      setEmail(user.email);
-      setPhone(user.phone);
+      setFio(user.name ?? "");
+      setEmail(user.email ?? "");
+      setPhone(user.phone ?? "");
     }
   }, [user]);
   useEffect(() => {
@@ -230,10 +591,7 @@ export default function CheckoutModal({ visible, onClose }: { visible: boolean, 
       }
     }
     if (step < 3) setStep(step + 1);
-    if (step === 1) {
-      router.push("/mock-bank");
-      return;
-    }
+    // Переход на mock-bank выполняется только после успешного создания заказа в handlePay()
   };
 
   const goBack = () => {
@@ -449,8 +807,11 @@ export default function CheckoutModal({ visible, onClose }: { visible: boolean, 
           >
             <h3 className="text-xl font-bold">Проверьте заказ</h3>
             <div className="space-y-2">
-              <p>Товаров: {cartItems.length}</p>
-              <p>Сумма: {cartItems.reduce((sum, item) => sum + Number(item.price) * (item.quantity ?? 1), 0).toLocaleString()} ₽</p>
+              <p>Товаров к оплате: {activeCount}</p>
+              <p>Сумма к оплате: {discountedTotal.toLocaleString()} ₽</p>
+              {cartItems.length > activeCount && (
+                <p className="text-xs text-gray-500">* Отложенные товары не включены в оплату</p>
+              )}
               <div className="group inline-block">
                 <button
                   onClick={() => setShowDetails(!showDetails)}
@@ -471,10 +832,29 @@ export default function CheckoutModal({ visible, onClose }: { visible: boolean, 
                     transition={{ duration: 0.3 }}
                   >
                     <ul className="border p-2 rounded max-h-40 overflow-y-auto text-sm space-y-1 mt-2">
-                      {cartItems.map((item, idx) => (
+                      {activeCartItems.map((item, idx) => (
                         <li key={idx} className="flex justify-between">
                           <span>{item.name} × {item.quantity ?? 1}</span>
-                          <span>{(item.price * (item.quantity ?? 1)).toLocaleString()} ₽</span>
+                          {(() => {
+                            const q = Number(item?.quantity ?? 1);
+                            const unit = getUnitPrice(item);
+                            // Цена с учётом глобальной скидки
+                            const total = (unit * q) * (discount > 0 ? (1 - discount) : 1);
+                            const orig = num((item as any)?.origPrice ?? (item as any)?.oldPrice ?? (item as any)?.basePrice ?? (item as any)?.originalPrice);
+                            const perc = num((item as any)?.discountPercent ?? (item as any)?.discount);
+                            const hadDisc = Number.isFinite(orig) && Number.isFinite(perc) && perc > 0 && Math.round((orig * (100 - perc)) / 100) !== unit;
+                            const origTotal = hadDisc ? orig * q : 0;
+                            return (
+                              <span>
+                                {hadDisc || discount > 0 ? (
+                                  <span className="line-through text-gray-400 mr-2">
+                                    {(discount > 0 ? (unit * q) : origTotal).toLocaleString()} ₽
+                                  </span>
+                                ) : null}
+                                <span>{total.toLocaleString()} ₽</span>
+                              </span>
+                            );
+                          })()}
                         </li>
                       ))}
                     </ul>
@@ -499,20 +879,25 @@ export default function CheckoutModal({ visible, onClose }: { visible: boolean, 
             className="space-y-4"
           >
             <h3 className="text-xl font-bold mb-4">Каким способом вам удобнее оплатить?</h3>
+            {activeCount === 0 && (
+              <p className="text-sm text-red-600 -mt-2">В корзине нет активных товаров для оплаты. Отложенные позиции не оплачиваются.</p>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <button
-                onClick={() => setStep(3)}
-                className="flex items-center justify-center gap-2 py-3 px-4 rounded bg-[#14174d] text-white hover:opacity-90 transition"
+                onClick={() => handlePay('sbp')}
+                disabled={paying || activeCount === 0}
+                className={`flex items-center justify-center gap-2 py-3 px-4 rounded text-white transition ${paying ? 'opacity-60 cursor-not-allowed' : 'hover:opacity-90'} bg-[#14174d]`}
               >
                 <img src="/img/сбп.png" alt="СБП" className="h-10 w-auto" />
-                <span>Оплатить через СБП</span>
+                <span>{paying ? 'Обработка...' : 'Оплатить через СБП'}</span>
               </button>
               <button
-                onClick={() => setStep(3)}
-                className="flex items-center justify-center gap-2 py-3 px-4 rounded bg-white text-black border hover:bg-black hover:text-white transition"
+                onClick={() => handlePay('card')}
+                disabled={paying || activeCount === 0}
+                className={`flex items-center justify-center gap-2 py-3 px-4 rounded border transition ${paying ? 'opacity-60 cursor-not-allowed' : 'hover:bg-black hover:text-white'} bg-white text-black`}
               >
                 <span role="img" aria-label="card">💳</span>
-                <span>Оплатить банковской картой</span>
+                <span>{paying ? 'Обработка...' : 'Оплатить банковской картой'}</span>
               </button>
             </div>
             {error && <p className="text-red-600 text-sm mt-3">❌ Оплата не прошла, попробуйте ещё раз.</p>}
@@ -636,14 +1021,14 @@ export default function CheckoutModal({ visible, onClose }: { visible: boolean, 
                     ×
                   </button>
                   <YMaps query={{ apikey: "6ff09043-a633-4dfc-aee3-96794db4de23" }}>
-                    <Map
+                    <YMap
                       defaultState={{ center: [55.751574, 37.573856], zoom: 9 }}
                       width="100%"
                       height="100%"
                       onClick={handleMapClick}
                     >
                       {coordinates && <Placemark geometry={coordinates} />}
-                    </Map>
+                    </YMap>
                   </YMaps>
                   <button
                     className="mt-4 px-4 py-2 bg-black text-white rounded w-full"

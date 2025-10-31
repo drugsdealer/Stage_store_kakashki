@@ -6,10 +6,13 @@ import "swiper/css";
 import "swiper/css/mousewheel";
 
 interface ProductSliderProps {
-  images: string[];
+  product: {
+    images: string[];
+  };
 }
 
-export const ProductSlider: React.FC<ProductSliderProps> = ({ images }) => {
+export const ProductSlider: React.FC<ProductSliderProps> = ({ product }) => {
+  const { images } = product;
   return (
     <Swiper
       direction="vertical"
@@ -21,7 +24,7 @@ export const ProductSlider: React.FC<ProductSliderProps> = ({ images }) => {
     >
       {images.map((image, index) => (
         <SwiperSlide key={index} className="flex justify-center items-center">
-          <img src={image} alt={`Product ${index}`} className="h-full object-cover" />
+          <img src={image} alt={`Product ${index}`} className="w-full h-full object-cover" />
         </SwiperSlide>
       ))}
     </Swiper>

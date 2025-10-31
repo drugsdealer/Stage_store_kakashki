@@ -1,115 +1,292 @@
 generator client {
-    provider = "prisma-client-js"
+  provider = "prisma-client-js"
 }
+
 datasource db {
-    provider = "postgresql"
-    url = env("POSTGRES_URL")
-    directUrl = env("POSTGRES_URL_NON_POOLING")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
+
 model User {
-    id Int @id @default(autoincrement()) 
-
-    fullName    String 
-    email       String      @unique
-    password    String
-    role        UserRole    @default(USER)
-    verified DateTime
-
-    provider        String?
-    providerId      String?
-
-    cart    Cart?
-    orders  Order[]
-    verificationCode VerificationCode?
-
-    createdAt DateTime @default(now())
-    updatedAt DateTime @updatedAt
+  id               Int               @id @default(autoincrement())
+  fullName         String
+  email            String            @unique
+  password         String
+  role             UserRole          @default(USER)
+  verified         DateTime
+  provider         String?
+  providerId       String?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  address          String?
+  avatarEmoji      String?
+  birthDate        DateTime?
+  city             String?
+  gender           String?
+  loyaltyPoints    Int               @default(0)
+  phone            String?           @db.VarChar(32)
+  cart             Cart?
+  orders           Order[]
+  verificationCode VerificationCode?
+  favoriteBrands  FavoriteBrand[]
+  promoRedemptions PromoRedemption[]
 }
 
 model Category {
-    id        Int      @id @default(autoincrement())
-    name      String   @unique
-    products  Product[]
-    
-    createdAt DateTime @default(now())
-    updatedAt DateTime @updatedAt
+  id        Int       @id @default(autoincrement())
+  name      String    @unique
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  products  Product[]
 }
 
 model Product {
-    id        Int       @id @default(autoincrement())
-    name      String
-    imageUrl  String
-    price     Float    
-    Sizes     SizeItem[]
-    category  Category  @relation(fields: [categoryId], references: [id])
-    categoryId Int
-    createdAt DateTime  @default(now())
-    updatedAt DateTime  @updatedAt
+  id          Int           @id @default(autoincrement())
+  name        String
+  imageUrl    String
+  categoryId  Int
+  brandId     Int?
+  colorId     Int?
+  price       Float?
+  oldPrice    Float?
+  badge       String?
+  premium     Boolean       @default(false)
+  popularity  Int           @default(0)
+  subcategory String?
+  stock       Int?
+  dewuSpuId   String?
+  sizeType    SizeType      @default(NONE)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  description String?
+  available   Boolean       @default(true)
+  images      String[]      @default([])
+  gender      String?
+  volume      Int?
+  orderItems  OrderItem[]
+  brand       Brand?        @relation(fields: [brandId], references: [id])
+  category    Category      @relation(fields: [categoryId], references: [id])
+  color       Color?        @relation(fields: [colorId], references: [id])
+  items       ProductItem[]
+  sizeCls     SizeCl[]      @relation("ProductSizeCls")
+  sizes       Size[]        @relation("ProductSizes")
+
+  @@index([categoryId])
+  @@index([brandId])
+  @@index([colorId])
+  @@index([name])
+  @@index([subcategory])
+  @@index([brandId, popularity], name: "idx_product_brand_popularity")
 }
 
+model ProductItem {
+  id        Int        @id @default(autoincrement())
+  price     Int
+  sizeLabel String?
+  productId Int
+  sizeId    Int?
+  sizeClId  Int?
+  oneSizeId Int?
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  cartItems CartItem[]
+  oneSize   OneSize?   @relation(fields: [oneSizeId], references: [id])
+  product   Product    @relation(fields: [productId], references: [id])
+  sizeCl    SizeCl?    @relation(fields: [sizeClId], references: [id])
+  size      Size?      @relation(fields: [sizeId], references: [id])
+}
 
-model SizeItem {
-    id        Int       @id @default(autoincrement())
-    name      String
-    products  Product[]
-    createdAt DateTime  @default(now())
-    updatedAt DateTime  @updatedAt
+model Size {
+  id          Int           @id @default(autoincrement())
+  name        String
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  ProductItem ProductItem[]
+  cartItems   CartItem[]    @relation("CartItemToSize")
+  products    Product[]     @relation("ProductSizes")
+}
+
+model SizeCl {
+  id          Int           @id @default(autoincrement())
+  name        String
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  ProductItem ProductItem[]
+  cartItems   CartItem[]    @relation("CartItemToSizeCl")
+  products    Product[]     @relation("ProductSizeCls")
+}
+
+model OneSize {
+  id           Int           @id @default(autoincrement())
+  name         String
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  productItems ProductItem[]
+  cartItems    CartItem[]    @relation("CartItemToOneSize")
 }
 
 model Cart {
-    id        Int      @id @default(autoincrement())
-    user      User?    @relation(fields: [userId], references: [id])
-    userId    Int?      @unique
-    token     String?
-    totalAmount Int     @default(0)
+  id          Int        @id @default(autoincrement())
+  userId      Int        @unique
+  token       String?
+  totalAmount Int        @default(0)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  user        User       @relation(fields: [userId], references: [id])
+  items       CartItem[]
+}
 
-
-    createdAt DateTime  @default(now())
-    updatedAt DateTime  @updatedAt
+model CartItem {
+  id            Int         @id @default(autoincrement())
+  cartId        Int
+  productItemId Int
+  quantity      Int
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  cart          Cart        @relation(fields: [cartId], references: [id])
+  productItem   ProductItem @relation(fields: [productItemId], references: [id])
+  OneSize       OneSize[]   @relation("CartItemToOneSize")
+  sizes         Size[]      @relation("CartItemToSize")
+  SizeCl        SizeCl[]    @relation("CartItemToSizeCl")
 }
 
 model Order {
-    id Int @id @default(autoincrement())
+  id          Int         @id @default(autoincrement())
+  userId      Int?
+  token       String? @unique
+  totalAmount Int      @default(0)
+  status      OrderStatus @default(PENDING)
+  paymentId   String?
+  paidAt      DateTime?
+  fullName    String
+  email       String
+  phone       String
+  address     String
+  comment     String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  user        User?       @relation(fields: [userId], references: [id])
+  items       OrderItem[]
 
-    user User? @relation(fields: [userId], references: [id])
-    userId Int?
+  @@index([userId, createdAt])
+}
 
-        token       String
+model OrderItem {
+  id        Int     @id @default(autoincrement())
+  orderId   Int
+  productId Int
+  name      String
+  price     Float
+  size      String?
+  quantity  Int
+  image     String?
+  order     Order   @relation(fields: [orderId], references: [id])
+  product   Product @relation(fields: [productId], references: [id])
 
-        totalAmount     Int
-        status  OrderStatus
-        paymentId String?
-
-        items Json
-
-        fullName    String
-        address     String
-        email       String
-        phone       String
-        comment     String?
-
-        createdAt DateTime  @default(now())
-        updatedAt DateTime  @updatedAt
+  @@index([orderId])
+  @@index([productId])
 }
 
 model VerificationCode {
-    id Int @id @default(autoincrement())
+  id        Int      @id @default(autoincrement())
+  userId    Int      @unique
+  code      String   @unique
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-    user User? @relation(fields: [userId], references: [id])
-    userId Int @unique
+  @@unique([userId, code])
+}
 
-    code String
-    
-    createdAt DateTime  @default(now())
+model Brand {
+  id              Int       @id @default(autoincrement())
+  name            String    @unique
+  logoUrl         String?
+  isOfficialBrand Boolean   @default(true)
+  isPremium       Boolean   @default(false)
+  slug            String    @unique
+  description     String?   @db.Text
+  aboutLong       String?   @db.Text
+  tags            String[]  @default([])
+  isFeatured      Boolean   @default(false)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  products        Product[]
+  favoritedBy     FavoriteBrand[]
+}
+
+model Color {
+  id        Int       @id @default(autoincrement())
+  name      String    @unique
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  products  Product[]
+}
+
+model FavoriteBrand {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  brandId   Int
+  createdAt DateTime @default(now())
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  brand Brand @relation(fields: [brandId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, brandId], name: "uniq_user_brand")
+  @@index([userId])
+  @@index([brandId])
+}
+
+enum DiscountType {
+  PERCENT
+  AMOUNT
+}
+
+model PromoCode {
+  id             Int            @id @default(autoincrement())
+  code           String         @unique
+  description    String?
+  discountType   DiscountType   @default(PERCENT)
+  percentOff     Int?
+  amountOff      Int?
+  minSubtotal    Int?
+  maxRedemptions Int?
+  startsAt       DateTime?
+  endsAt         DateTime?
+  isActive       Boolean        @default(true)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  redemptions    PromoRedemption[]
+}
+
+model PromoRedemption {
+  id          Int        @id @default(autoincrement())
+  userId      Int
+  promoCodeId Int
+  usedAt      DateTime   @default(now())
+  orderId     Int?
+
+  user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  promoCode   PromoCode  @relation(fields: [promoCodeId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([promoCodeId])
 }
 
 enum OrderStatus {
-    PENDING // Если user сдох во время заказа
-    SUCCEEDED // Все хорошо
-    CANCELED // отменен
+  PENDING
+  SUCCEEDED
+  CANCELED
 }
 
 enum UserRole {
-    USER
-    ADMIN
+  USER
+  ADMIN
+}
+
+enum SizeType {
+  SHOE
+  CLOTH
+  NONE
 }

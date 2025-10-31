@@ -1,4 +1,3 @@
-"use client";
 
 import { Nunito } from "next/font/google";
 import "./globals.css";
@@ -28,20 +27,20 @@ export default function RootLayout({
       <head>
       </head>
       <body className={nunito.className}>
-        <CartProvider>
-          <UserProvider>
-            <ToastProvider>
-              <TitleProvider>
-                <DiscountProvider>
+        <DiscountProvider>
+          <CartProvider>
+            <UserProvider>
+              <ToastProvider>
+                <TitleProvider>
                   <ClientLayout>
                     <RouteTransitions>{children}</RouteTransitions>
                   </ClientLayout>
                   <ToastContainer />
-                </DiscountProvider>
-              </TitleProvider>
-            </ToastProvider>
-          </UserProvider>
-        </CartProvider>
+                </TitleProvider>
+              </ToastProvider>
+            </UserProvider>
+          </CartProvider>
+        </DiscountProvider>
       </body>
     </html>
   );

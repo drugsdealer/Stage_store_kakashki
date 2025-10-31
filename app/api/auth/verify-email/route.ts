@@ -2,8 +2,9 @@ import { NextResponse } from "next/server";
 export const runtime = "nodejs";
 
 import { CODES } from "../_codes";
-import { setVerified, getUserByEmail, publicUser } from "../_users";
 import { createSession, withSessionCookie } from "../_session";
+import { PrismaClient } from "@prisma/client";
+const prisma = new PrismaClient();
 
 function ok(data: any, init?: number) {
   return NextResponse.json(data, { status: init ?? 200 });
@@ -34,14 +35,23 @@ export async function POST(req: Request) {
       console.log("[VERIFY] attempt", { email, normalizedEmail, code });
     }
 
-    // Нововведение: если пользователь уже подтверждён — сразу создаём сессию
-    const existingUser = getUserByEmail(normalizedEmail);
+    // Если пользователь уже подтверждён — сразу создаём сессию
+    const existingUser = await prisma.user.findUnique({
+      where: { email: normalizedEmail }
+    });
     if (existingUser?.verified) {
       if (process.env.NODE_ENV !== "production") {
         console.log("[VERIFY] user already verified, skipping code check");
       }
-      const { cookie } = createSession(existingUser.id);
-      const res = NextResponse.json({ success: true, user: publicUser(existingUser) });
+      const { cookie } = createSession(String(existingUser.id));
+      const res = NextResponse.json({
+        success: true,
+        user: {
+          id: existingUser.id,
+          email: existingUser.email,
+          verified: existingUser.verified,
+        },
+      });
       res.cookies.set('vfy', '', { path: '/', expires: new Date(0), httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production' });
       return withSessionCookie(res, cookie);
     }
@@ -81,17 +91,27 @@ export async function POST(req: Request) {
 
     CODES.delete(normalizedEmail);
 
-    // Mark user as verified and create a secure HttpOnly session
-    const user = setVerified(normalizedEmail, true) || getUserByEmail(normalizedEmail);
-    if (!user) {
+    // Отметить пользователя как подтверждённого и создать сессию
+    const updatedUser = await prisma.user.update({
+      where: { email: normalizedEmail },
+      data: { verified: new Date() },
+    }).catch(() => null);
+    if (!updatedUser) {
       if (process.env.NODE_ENV !== "production") {
         console.log("[VERIFY] user not found after code success", { normalizedEmail });
       }
       return bad("Пользователь не найден", 404);
     }
 
-    const { cookie } = createSession(user.id);
-    const res = NextResponse.json({ success: true, user: publicUser(user) });
+    const { cookie } = createSession(String(updatedUser.id));
+    const res = NextResponse.json({
+      success: true,
+      user: {
+        id: updatedUser.id,
+        email: updatedUser.email,
+        verified: updatedUser.verified,
+      },
+    });
     res.cookies.set('vfy', '', { path: '/', expires: new Date(0), httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production' });
     return withSessionCookie(res, cookie);
   } catch (e) {

@@ -6,6 +6,19 @@ import { useRouter } from "next/navigation";
 export default function RegisterPage() {
   const [inputError, setInputError] = React.useState(false);
   const router = useRouter();
+  React.useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch("/api/auth/me", { cache: "no-store", credentials: "include" });
+        if (res.ok) {
+          const d = await res.json().catch(() => null);
+          if (d?.user?.id) {
+            router.replace("/user");
+          }
+        }
+      } catch {}
+    })();
+  }, [router]);
   const [showPassword, setShowPassword] = React.useState(false);
 
   const [inputValue, setInputValue] = React.useState("");
@@ -63,6 +76,7 @@ export default function RegisterPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: input, password: passwordValue }),
+        credentials: "include",
       });
       const d1 = await r1.json().catch(() => ({} as any));
 
@@ -88,6 +102,7 @@ export default function RegisterPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: input }),
+        credentials: "include",
       });
       const d2 = await r2.json().catch(() => ({} as any));
 

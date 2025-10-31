@@ -13,6 +13,7 @@ interface Product {
   name: string;
   images?: string[];
   brandLogo?: string;
+  brand?: string;
   price?: number;
   variants?: any;
   sizes?: any;
@@ -73,6 +74,7 @@ export const ProductsGroupList: React.FC<Props> = ({
             name={product.name}
             images={product.images}
             brandLogo={product.brandLogo}
+            brand={product.brand}
             price={product.price}
             variants={product.variants}
             sizes={product.sizes}

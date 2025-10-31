@@ -22,35 +22,60 @@ function brandSlugFrom(name: string): string {
     .replace(/^-|-$/g, '');
 }
 import { useParams, useSearchParams } from "next/navigation";
-import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
 import { Swiper, SwiperSlide } from "swiper/react";
 import { Mousewheel, Navigation } from "swiper/modules";
-import "swiper/css/effect-fade";
-import { EffectFade } from "swiper/modules";
 import SizeSelector from '@/components/shared/SizeSelector';
 import { useToast } from "@/context/ToastContext";
 import { useCart } from "@/context/CartContext";
 import "swiper/css";
 import "swiper/css/mousewheel";
-import { cn } from "@/lib/utils";
 import "swiper/css/navigation";
 import { motion, AnimatePresence } from "framer-motion";
-import { 
-  products, 
-  sizeCharts, 
-  Product, 
-  ClothingProduct, 
-  ShoeProduct, 
-  JewelryProduct, 
-  RingProduct, 
-  BagProduct, 
-  PerfumeProduct, 
-  BagDimensions, 
-  BagCapacity 
-} from "@/data/products";
+
+
+// --- Local minimal types to replace removed "@/data/products" ---
+type BagDimensions = { width: number; height: number; depth: number };
+type BagProduct = { category: 'bags'; dimensions: BagDimensions; sizes?: any; images: string[]; name: string; price: number; id: number };
+type PerfumeProduct = { category: 'perfume'; fragranceNotes: { top: string[]; middle: string[]; base: string[] } };
+type JewelryProduct = { category: 'jewelry'; jewelryType: 'ring' | 'bracelet' | 'necklace' | string };
+type Product = {
+  id: number;
+  name: string;
+  price: number;
+  oldPrice?: number | null;
+  images: string[];
+  imageUrl?: string | null;
+  category: 'clothing' | 'shoes' | 'bags' | 'jewelry' | 'perfume' | string;
+  description?: string | null;
+  premium?: boolean;
+  brand?: string | string[] | null;
+  brandLogo?: string | null;
+  brandSlug?: string | null;
+  sizes?: any;
+  gender?: string | null;
+  createdAt?: string | Date | null;
+  stock?: number | null;
+};
+
+// Fallback size charts used by the local SizeChartTable if needed
+const sizeCharts = {
+  clothing: [
+    { label: 'S', ru: 44, eu: 'S', us: 'S' },
+    { label: 'M', ru: 46, eu: 'M', us: 'M' },
+    { label: 'L', ru: 48, eu: 'L', us: 'L' },
+  ],
+  shoes: [
+    { size: 40, ru: 40, eu: 40, us: 7 },
+    { size: 41, ru: 41, eu: 41, us: 8 },
+    { size: 42, ru: 42, eu: 42, us: 9 },
+  ],
+  rings: [{ size: 16 }, { size: 17 }, { size: 18 }],
+  bracelets: [{ size: 'S' }, { size: 'M' }, { size: 'L' }],
+};
+
 
 
 const BagVisualization = ({
@@ -182,10 +207,72 @@ const SizeChartTable = ({
 
 export default function ProductPage() {
   const { id } = useParams<{ id: string }>();
-  const router = useRouter();
   const searchParams = useSearchParams();
   const productId = isNaN(Number(id)) ? -1 : Number(id);
-  const product: Product | undefined = products.find(p => p.id === productId);
+  const [product, setProduct] = useState<Product | null>(null);
+  const [allProducts, setAllProducts] = useState<Product[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const normalize = (p: any): Product => ({
+      id: Number(p.id),
+      name: p.name ?? 'Без названия',
+      price: Number(p.price ?? 0),
+      oldPrice: p.oldPrice != null ? Number(p.oldPrice) : undefined,
+      images:
+        Array.isArray(p.images) && p.images.length > 0
+          ? p.images.map((img: any) => img.url || img.imageUrl || img)
+          : p.imageUrl
+          ? [p.imageUrl]
+          : [],
+      imageUrl: p.imageUrl ?? null,
+      category: typeof p.category === 'object' && p.category?.title ? p.category.title : (p.category ?? 'clothes'),
+      description: p.description ?? '',
+      premium: Boolean(p.premium),
+      brand: typeof p.brand === 'object' && p.brand?.name ? p.brand.name : (p.brand ?? p.brands ?? null),
+      brandLogo:
+        (typeof p.brand === 'object' && (p.brand.logoUrl || p.brand.logo))
+        || p.brandLogo
+        || p.brandLogoUrl
+        || null,
+      brandSlug:
+        (typeof p.brand === 'object' && (p.brand.slug || (p.brand.name ? brandSlugFrom(p.brand.name) : null)))
+        || (typeof p.brand === 'string' && p.brand ? brandSlugFrom(p.brand) : null)
+        || null,
+      sizes: p.sizes ?? null,
+      gender: p.gender ?? null,
+      createdAt: p.createdAt ?? null,
+      stock: p.stock ?? null,
+    });
+
+    (async () => {
+      try {
+        const [oneRes, listRes] = await Promise.all([
+          fetch(`/api/products/${productId}?include=relations`, { cache: 'no-store' }),
+          fetch(`/api/products`, { cache: 'no-store' }),
+        ]);
+        const oneJson = oneRes.ok ? await oneRes.json() : null;
+        const listJson = listRes.ok ? await listRes.json() : null;
+
+        const p = oneJson?.product ? normalize(oneJson.product) : null;
+        const list = Array.isArray(listJson?.products) ? listJson.products.map(normalize) : [];
+
+        if (!cancelled) {
+          setProduct(p);
+          setAllProducts(list);
+          setDisplayedImages(p?.images?.length ? p.images : (p?.imageUrl ? [p.imageUrl] : []));
+          setLoading(false);
+        }
+      } catch (e) {
+        console.error('[product page] load failed:', e);
+        setLoading(false);
+      }
+    })();
+
+    return () => { cancelled = true; };
+  }, [productId]);
   // Premium flag
   const isPremium = Boolean((product as any)?.premium);
   // Remember section, gender and last viewed product for header logo navigation
@@ -218,7 +305,7 @@ export default function ProductPage() {
   const brandLogoSrc: string | undefined = (product as any)?.brandLogo;
   const { addToCart } = useCart();
   const [selectedVariant, setSelectedVariant] = useState<any | null>(null);
-  const [displayedImages, setDisplayedImages] = useState<string[]>(product?.images || []);
+  const [displayedImages, setDisplayedImages] = useState<string[]>([]);
 
   // Sticky header state and refs
   const [showStickyHeader, setShowStickyHeader] = useState(false);
@@ -260,8 +347,8 @@ export default function ProductPage() {
 
   const baseName = product?.name?.split('(')[0]?.trim() ?? '';
   const relatedColorProducts = product
-  ? products.filter((p) => p.name.startsWith(baseName) && p.id !== product.id)
-  : [];
+    ? allProducts.filter((p) => p.name.startsWith(baseName) && p.id !== product.id)
+    : [];
   
   // States
   const [similarProducts, setSimilarProducts] = useState<Product[]>([]);
@@ -275,7 +362,7 @@ export default function ProductPage() {
   >("default");
   const [activeIndex, setActiveIndex] = useState(0);
   const [showBadgeText, setShowBadgeText] = useState(false);
-  const cancelTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const cancelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [sliderStyle, setSliderStyle] = useState<React.CSSProperties>({});
   const [showSizeChart, setShowSizeChart] = useState(false);
   // Restock notify modal state
@@ -313,7 +400,7 @@ export default function ProductPage() {
 
   
   const sizeRefs = useRef<Record<string | number, HTMLButtonElement | null>>({});
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 
 useEffect(() => {
@@ -350,7 +437,7 @@ useEffect(() => {
     if (!product) return;
 
     // Базовый пул: та же категория, исключаем текущий товар
-    const basePool = products.filter((p) => p.id !== product.id && p.category === product.category);
+    const basePool = allProducts.filter((p) => p.id !== product.id && p.category === (product as any).category);
 
     // Если текущий товар премиум — показываем только премиум в рекомендациях.
     // Если нет — оставляем текущую логику (скрываем премиум из рекомендаций).
@@ -378,7 +465,7 @@ useEffect(() => {
     }
 
     setSimilarProducts(prioritized);
-  }, [product]);
+  }, [product, allProducts]);
 
 // Основная логика добавления товара
 const handleAddToCart = () => {
@@ -462,12 +549,12 @@ const handleCancel = () => {
 
   // Helper functions
   const requiresSizeSelection = () => {
-    if (!product || product.oneSize) return false;
+    if (!product /*|| product.oneSize*/) return false;
     return (
       product.category === 'clothing' ||
       product.category === 'shoes' ||
       product.category === 'perfume' ||
-      (product.category === 'jewelry' && (product as JewelryProduct).jewelryType === 'ring')
+      (product.category === 'jewelry' && (product as unknown as JewelryProduct).jewelryType === 'ring')
     );
   };
 
@@ -539,6 +626,13 @@ const handleCancel = () => {
       }))
     : [];
 
+  if (loading) {
+    return (
+      <div className="w-full h-screen flex items-center justify-center">
+        <p className="text-xl text-gray-500">Загрузка товара...</p>
+      </div>
+    );
+  }
   if (!product) {
     return (
       <div className="w-full h-screen flex items-center justify-center">
@@ -565,7 +659,7 @@ const handleCancel = () => {
                 <div className="flex items-center gap-3">
                   <div className="relative w-10 h-10 rounded overflow-hidden">
                     <Image
-                      src={product.images[0]}
+                      src={displayedImages[0] ?? "/img/fallback.jpg"}
                       alt={product.name}
                       fill
                       className="object-cover"
@@ -590,59 +684,7 @@ const handleCancel = () => {
           )}
         </AnimatePresence>
         {/* Premium badge mouse position handler */}
-        {(() => {
-          // Handler and ref for Premium badge hover effect
-          const premiumRef = React.useRef<HTMLButtonElement | null>(null);
-          const onPremiumMove = (e: React.MouseEvent<HTMLButtonElement>) => {
-            const el = e.currentTarget;
-            const rect = el.getBoundingClientRect();
-            const x = ((e.clientX - rect.left) / rect.width) * 100;
-            const y = ((e.clientY - rect.top) / rect.height) * 100;
-            el.style.setProperty('--x', x + '%');
-            el.style.setProperty('--y', y + '%');
-          };
-          return (
-            <div
-              ref={titleRef}
-              className="absolute z-20 top-22 left-[55%] transform -translate-x-1/2 pointer-events-none select-none max-w-[90%] break-words"
-            >
-              <div className="flex items-center gap-3">
-                <h1 className="text-[clamp(1.2rem,3.5vw,2rem)] font-bold text-black leading-tight text-left break-words whitespace-normal">
-                  {product.name}
-                </h1>
-                {isPremium && (
-                  <button
-                    type="button"
-                    ref={premiumRef}
-                    onMouseMove={onPremiumMove}
-                    className="relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white text-black border border-black/20 text-[11px] font-semibold shadow-sm cursor-pointer overflow-hidden group"
-                    aria-label="Товар премиум-категории"
-                  >
-                    {/* мягкий подсвет под курсором */}
-                    <span className="pointer-events-none absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-300" style={{background: "radial-gradient(120px 60px at var(--x,50%) var(--y,50%), rgba(0,0,0,0.06), transparent 60%)"}} />
-
-                    {/* звёздочка — плавный твинг при наведении */}
-                    <motion.svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      viewBox="0 0 24 24"
-                      className="relative z-[1] w-3.5 h-3.5 fill-current"
-                      whileHover={{ rotate: [0, 12, -12, 0], scale: [1, 1.12, 1] }}
-                      transition={{ duration: 0.6, ease: "easeInOut" }}
-                      aria-hidden="true"
-                    >
-                      <path d="M12 2.5l2.8 6.1 6.7.6-5.1 4.4 1.6 6.6L12 16.9 6 20.2l1.6-6.6-5.1-4.4 6.7-.6L12 2.5z"/>
-                    </motion.svg>
-
-                    <span className="relative z-[1]">Premium</span>
-
-                    {/* маленькая вспышка‑спарк при ховере */}
-                    <span className="pointer-events-none absolute -right-1 -top-1 w-2 h-2 rounded-full bg-black opacity-0 group-hover:opacity-100 animate-ping" />
-                  </button>
-                )}
-              </div>
-            </div>
-          );
-        })()}
+        
         <div className="grid grid-cols-1 lg:grid-cols-2 items-start w-full max-w-none gap-12">
           {/* Product gallery */}
           <div
@@ -687,8 +729,9 @@ const handleCancel = () => {
                       onMouseEnter={openBrandPanel}
                       onMouseLeave={() => scheduleCloseBrandPanel(220)}
                     >
+                      // Using slug: {(product as any)?.brandSlug || (primaryBrand ? brandSlugFrom(primaryBrand) : '')}
                       <Link
-                        href={`/brand/${encodeURIComponent(brandSlugFrom(primaryBrand!))}${(product as any)?.gender ? `?gender=${encodeURIComponent((product as any).gender)}` : ''}`}
+                        href={`/brand/${encodeURIComponent(((product as any)?.brandSlug) || (primaryBrand ? brandSlugFrom(primaryBrand) : ''))}${(product as any)?.gender ? `?gender=${encodeURIComponent((product as any).gender)}` : ''}`}
                         className="w-full overflow-hidden rounded-2xl border border-gray-200 bg-white/80 backdrop-blur shadow-[0_8px_30px_rgba(0,0,0,0.08)] hover:shadow-xl transition flex items-center justify-between gap-3 px-4 py-3"
                       >
                         <div className="flex items-center gap-3">
@@ -748,112 +791,135 @@ const handleCancel = () => {
               </motion.span>
             </div>
 
-            <Swiper
-             key={product.id}
-              direction="vertical"
-              mousewheel={{
-                forceToAxis: true,
-                releaseOnEdges: true,
-                sensitivity: 1,
-              }}
-              loop={true}
-              modules={[Mousewheel]}
-              className="w-full h-full pt-20"
-              onSlideChange={(swiper) => setActiveIndex(swiper.realIndex)}
-            >
-              {product.images.map((image, index) => (
-                <SwiperSlide key={index} className="relative">
-                  <motion.div
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    transition={{ duration: 0.5 }}
-                  >
-                    <Image
-                      src={image}
-                      alt={product.name}
-                      fill
-                      className="object-cover"
-                      priority
-                    />
-                  </motion.div>
-                </SwiperSlide>
-              ))}
-            </Swiper>
-
-            <div className="absolute right-8 top-1/2 transform -translate-y-1/2 flex flex-col gap-2 z-10">
-              {product.images.map((_, index) => (
-                <span
-                  key={index}
-                  className={`w-2.5 h-2.5 rounded-full transition ${
-                    activeIndex === index ? 'bg-white' : 'bg-gray-400 opacity-50'
-                  }`}
+            {/* Product images slider or fallback */}
+            {product.images && product.images.length > 0 ? (
+              <Swiper
+                spaceBetween={20}
+                slidesPerView={1}
+                loop={product.images.length > 1}
+                className="w-full h-[500px] rounded-lg overflow-hidden"
+              >
+                {product.images.map((url, index) =>
+                  url ? (
+                    <SwiperSlide key={index}>
+                      <Image
+                        src={url as string}
+                        alt={`Product image ${index}`}
+                        width={800}
+                        height={800}
+                        className="object-cover w-full h-full"
+                      />
+                    </SwiperSlide>
+                  ) : null
+                )}
+              </Swiper>
+            ) : (
+              product.imageUrl && (
+                <Image
+                  src={product.imageUrl as string}
+                  alt={product.name}
+                  width={800}
+                  height={800}
+                  className="rounded-lg object-cover"
                 />
-              ))}
-            </div>
+              )
+            )}
           </div>
           <div className="sticky top-8 space-y-8">
-            <div className="flex items-center justify-between flex-wrap gap-6">
-              <div className="flex items-center gap-3 min-h-[32px]">
-                {/* Бейджи брендов под заголовком товара удалены по требованию */}
+            <div ref={titleRef} className="mb-2 pr-4">
+              {/* Brand logo and name above product title */}
+              {product && (product as any).brand && (
+                <div className="flex items-center gap-2 mb-1">
+                  {(product as any).brandLogo && (
+                    <img
+                      src={(product as any).brandLogo}
+                      alt={(typeof (product as any).brand === "string" ? (product as any).brand : Array.isArray((product as any).brand) ? (product as any).brand[0] : "Бренд")}
+                      className="w-6 h-6 object-contain"
+                    />
+                  )}
+                  <span className="text-xs uppercase text-gray-500 font-medium">
+                    {typeof (product as any).brand === "string"
+                      ? (product as any).brand
+                      : Array.isArray((product as any).brand) && (product as any).brand.length > 0
+                        ? (product as any).brand[0]
+                        : ""}
+                  </span>
+                  {(product as any).isPremium && (
+                    <span className="ml-2 text-xs bg-black text-white px-2 py-0.5 rounded">PREMIUM</span>
+                  )}
+                </div>
+              )}
+              <div className="flex items-center gap-3 flex-wrap">
+                <h1 className="text-[clamp(1.4rem,3.2vw,2.2rem)] font-bold text-black leading-tight">
+                  {product.name}
+                </h1>
+                {isPremium && (
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white text-black border border-black/20 text-[11px] font-semibold shadow-sm"
+                    aria-label="Товар премиум-категории"
+                  >
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current" aria-hidden="true">
+                      <path d="M12 2.5l2.8 6.1 6.7.6-5.1 4.4 1.6 6.6L12 16.9 6 20.2l1.6-6.6-5.1-4.4 6.7-.6L12 2.5z"/>
+                    </svg>
+                    Premium
+                  </button>
+                )}
               </div>
-            <div className="flex items-center h-full">
-              {(() => {
-                const current = getPriceBySize();
-                const oldPrice = (product as any)?.oldPrice as number | undefined;
-                const showOld = typeof oldPrice === 'number' && oldPrice > current;
-                return (
-                  <div className="flex items-baseline gap-2">
-                    {showOld && (
-                      <span className="relative inline-block text-gray-400 text-xl lg:text-2xl old-price-strike">
-                        {oldPrice.toLocaleString('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}₽
-                        <style jsx>{`
-                          .old-price-strike {
-                            /* fallback for non-Tailwind environments */
-                            /* position: relative; display: inline-block; */
-                          }
-                          .old-price-strike::before,
-                          .old-price-strike::after {
-                            content: '';
-                            position: absolute;
-                            left: 0;
-                            width: 100%;
-                            height: 2px;
-                            background: rgba(239, 68, 68, 0.7); /* bg-red-500/70 */
-                            pointer-events: none;
-                          }
-                          .old-price-strike::before {
-                            top: 30%;
-                            transform: rotate(-5deg);
-                          }
-                          .old-price-strike::after {
-                            top: 62%;
-                            transform: rotate(4deg);
-                          }
-                          .old-price-strike span.strike-3 {
-                            position: absolute;
-                            left: 0;
-                            width: 100%;
-                            height: 2px;
-                            background: rgba(239, 68, 68, 0.7);
-                            top: 52%;
-                            transform: rotate(-13deg);
-                            pointer-events: none;
-                            content: '';
-                            display: block;
-                          }
-                        `}</style>
-                        <span className="strike-3"></span>
-                      </span>
-                    )}
-                    <div className="flex items-center gap-2">
-                      <p className="text-3xl lg:text-4xl font-bold text-black mt-1 lg:mt-0 drop-shadow-sm">
+            </div>
+            <div className="flex items-center justify-between flex-wrap gap-6">
+              <div className="flex items-center h-full">
+                {(() => {
+                  const current = getPriceBySize();
+                  const oldPrice = (product as any)?.oldPrice as number | undefined;
+                  const showOld = typeof oldPrice === 'number' && oldPrice > current;
+                  return (
+                    <div className="flex items-center gap-3">
+                      {showOld && (
+                        <span className="relative inline-block text-gray-400 text-3xl lg:text-4xl old-price-strike">
+                          {oldPrice.toLocaleString('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}₽
+                          <span className="strike-3"></span>
+                        </span>
+                      )}
+                      <p className="text-3xl lg:text-4xl font-bold text-black">
                         {current.toLocaleString('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}₽
                       </p>
+                      <style jsx>{`
+                        .old-price-strike::before,
+                        .old-price-strike::after {
+                          content: '';
+                          position: absolute;
+                          left: 0;
+                          width: 100%;
+                          height: 2px;
+                          background: rgba(239, 68, 68, 0.7);
+                          pointer-events: none;
+                        }
+                        .old-price-strike::before {
+                          top: 30%;
+                          transform: rotate(-5deg);
+                        }
+                        .old-price-strike::after {
+                          top: 62%;
+                          transform: rotate(4deg);
+                        }
+                        .old-price-strike span.strike-3 {
+                          position: absolute;
+                          left: 0;
+                          width: 100%;
+                          height: 2px;
+                          background: rgba(239, 68, 68, 0.7);
+                          top: 52%;
+                          transform: rotate(-13deg);
+                          pointer-events: none;
+                          content: '';
+                          display: block;
+                        }
+                      `}</style>
                     </div>
-                  </div>
-                );
-              })()}
-            </div>
+                  );
+                })()}
+              </div>
             </div>
             {product && (
               <div className="p-6 border rounded-xl bg-gray-50 mt-6 space-y-4">
@@ -865,13 +931,23 @@ const handleCancel = () => {
                   {product.category === 'perfume' ? (
                     <>
                       <p><strong>• Аромат:</strong> Стойкий, раскрывается постепенно, подходит как для дня, так и для вечера</p>
-                      <p><strong>• Ассоциации:</strong> {product.fragranceNotes.top.includes('ваниль') ? '🍦' : ''}{product.fragranceNotes.top.includes('роза') ? '🌹' : ''}{product.fragranceNotes.top.includes('бергамот') ? '🍋' : ''} и другие ноты</p>
+                      {(() => {
+                        const topNotes: string[] = (product as any)?.fragranceNotes?.top ?? [];
+                        const emojis = [
+                          topNotes.includes('ваниль') ? '🍦' : '',
+                          topNotes.includes('роза') ? '🌹' : '',
+                          topNotes.includes('бергамот') ? '🍋' : '',
+                        ].join('');
+                        return (
+                          <p><strong>• Ассоциации:</strong> {emojis} и другие ноты</p>
+                        );
+                      })()}
                     </>
                   ) : (
                     <>
-                      <p><strong>• Материалы:</strong> {product.material ?? "натуральная кожа / премиум текстиль"}</p>
-                      <p><strong>• Комфорт:</strong> {product.features ?? "лёгкость, гибкость и поддержка стопы"}</p>
-                      <p><strong>• Дизайн:</strong> {product.styleNotes ?? "минимализм, адаптивный силуэт"}</p>
+                      <p><strong>• Материалы:</strong> {(product as any)?.material ?? "натуральная кожа / премиум текстиль"}</p>
+                      <p><strong>• Комфорт:</strong> {(product as any)?.features ?? "лёгкость, гибкость и поддержка стопы"}</p>
+                      <p><strong>• Дизайн:</strong> {(product as any)?.styleNotes ?? "минимализм, адаптивный силуэт"}</p>
                     </>
                   )}
                   <p>{product.description}</p>
@@ -958,16 +1034,16 @@ const handleCancel = () => {
             )}          
             {product.category === 'perfume' && (
               <div className="mt-6 space-y-1 text-sm text-gray-700">
-                <p><strong>Верхние ноты:</strong> {(product as PerfumeProduct).fragranceNotes.top.join(', ')}</p>
-                <p><strong>Средние ноты:</strong> {(product as PerfumeProduct).fragranceNotes.middle.join(', ')}</p>
-                <p><strong>Базовые ноты:</strong> {(product as PerfumeProduct).fragranceNotes.base.join(', ')}</p>
+                <p><strong>Верхние ноты:</strong> {(product as unknown as PerfumeProduct).fragranceNotes.top.join(', ')}</p>
+                <p><strong>Средние ноты:</strong> {(product as unknown as PerfumeProduct).fragranceNotes.middle.join(', ')}</p>
+                <p><strong>Базовые ноты:</strong> {(product as unknown as PerfumeProduct).fragranceNotes.base.join(', ')}</p>
               </div>
             )}
             {product.category === 'bags' ? (
               <div className="space-y-6 mt-4">
                 {/* Слайдер размеров - на всю ширину */}
                 <div className="w-full">
-                  {(product as BagProduct).sizes && (
+                  {(product as unknown as BagProduct).sizes && (
                     <div className="w-full">
                       {renderSizeSelector()}
                     </div>
@@ -1105,10 +1181,10 @@ const handleCancel = () => {
                       </div>
                       <div className="p-4 flex-grow">
                         <div className="flex items-center gap-2">
-                          {similarProduct.brandLogo && (
+                          {(similarProduct as any)?.brandLogo && (
                             <div className="w-16 h-16 relative">
                               <Image
-                                src={similarProduct.brandLogo}
+                                src={(similarProduct as any).brandLogo}
                                 alt="Логотип бренда"
                                 fill
                                 className="object-contain"

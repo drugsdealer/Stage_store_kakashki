@@ -9,7 +9,6 @@ import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useSearchParams } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import Image from "next/image";
-import { products } from '@/data/products';
 import { Categories } from '@/components/shared/categories';
 
 // Локальные подписи основных категорий
@@ -53,6 +52,33 @@ export default function Home() {
     if (typeof it?.stock === 'number' && it.stock > 0 && it.stock <= 2) res.push('Последние 2 шт.');
     return res;
   };
+
+  // Products from API (DB)
+  const [products, setProducts] = useState<any[]>([]);
+
+  // Load products from backend once on mount
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch('/api/products', { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const json = await res.json();
+        const arr = Array.isArray(json.products) ? json.products : [];
+        // Normalize to match UI expectations
+        const normalized = arr.map((p: any) => ({
+          ...p,
+          images: Array.isArray(p?.images) && p.images.length
+            ? p.images
+            : (p?.imageUrl ? [p.imageUrl] : []),
+          price: p?.price ?? p?.minPrice ?? p?.amount ?? 0,
+        }));
+        setProducts(normalized);
+      } catch (e) {
+        console.error('[home] failed to load products', e);
+        setProducts([]);
+      }
+    })();
+  }, []);
   const [showAnimation, setShowAnimation] = useState(false);
   const [scrollDirection, setScrollDirection] = useState<"up" | "down" | null>(null);
   const [isAtTop, setIsAtTop] = useState(true);
@@ -368,7 +394,7 @@ useEffect(() => {
   const catalog = useMemo(() => {
     const nonPremium = products.filter((p: any) => p?.premium !== true);
     return nonPremium.length ? nonPremium : products;
-  }, []);
+  }, [products]);
 
   // Унифицируем разные варианты названий категорий
   const normalizeCategory = useCallback((raw: any): string => {
@@ -385,6 +411,7 @@ useEffect(() => {
         3: "headwear",
         4: "fragrance",
         5: "accessories",
+        6: "bags",
       };
       return byId[num] ?? "other";
     }
@@ -530,7 +557,11 @@ useEffect(() => {
     const result: Record<string, any[]> = {};
     for (const p of catalog) {
       const main = normalizeCategory(
-        (p as any).main ?? (p as any).category ?? (p as any).categorySlug ?? (p as any).type
+        (p as any).main
+        ?? (p as any).category
+        ?? (p as any).categorySlug
+        ?? (p as any).type
+        ?? (p as any).categoryId
       );
       (result[main] ||= []).push(p);
     }
@@ -788,105 +819,53 @@ useEffect(() => {
         </Container>
       </div>
       <Container className="mt-10 pb-14">
-        <div className="flex gap-[80px]">
-          <div className="w-[250px]">
-            <Filters />
-          </div>
-          <div className="flex-1">
-            <section className="flex flex-col gap-16">
-              {ORDER.map((key) => {
-                const items = byMain[key] || [];
-                const activeSub = subFilter[key] ?? null;
-                const visible = activeSub ? items.filter((it: any) => it.subcategory === activeSub) : items;
-                const sorted = sortItems(visible, sortKey);
-                if (!visible.length) return null;
-                const label = LABELS[key] || key;
-                const numericId = idMap[key];
-                
-                return (
-                  <section
-                    key={`home-sec-${key}`}
-                    id={numericId ? `category-${numericId}` : key}
-                    data-anchor={key}
-                    className="max-w-[1200px] mx-auto pb-4"
-                  >
-                    <div className="flex items-center justify-between gap-4 mb-4">
-                      <h2 className="text-3xl md:text-4xl font-extrabold">{label}</h2>
-                    </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 md:gap-6 items-stretch">
-                      {sorted.map((it: any) => (
-                        <div key={`home-grid-${it.id}`} className="w-full h-full flex">
-                          <a
-                            id={`product-${it.id}`}
-                            data-product-id={it.id}
-                            href={`/product/${it.id}`}
-                            className="group relative flex flex-col w-full rounded-2xl overflow-hidden bg-white border border-black/10 shadow-sm hover:shadow-md transition-transform duration-300 hover:scale-[1.02]"
-                            onClick={(e) => {
-                              try {
-                                sessionStorage.setItem('lastListRoute', window.location.pathname + window.location.search);
-                                sessionStorage.setItem('lastScrollY', String(window.scrollY));
-                                sessionStorage.setItem('lastProductId', String(it.id));
-                                // Раздел и пол сохраняются на странице товара
-                              } catch {}
-                            }}
-                          >
-                            {/* Image zone with fixed aspect ratio */}
-                            <div className="relative w-full aspect-[4/3] bg-white p-3 overflow-hidden flex items-center justify-center">
-                              {/* badges (always visible) */}
-                              <div className="pointer-events-none absolute top-2 right-2 z-10 flex flex-col items-end gap-1">
-                                {computeBadges(it).map((b, bi) => (
-                                  <span
-                                    key={bi}
-                                    className="px-2.5 py-1 rounded-full text-[10px] font-semibold tracking-wide text-white shadow-[0_2px_10px_rgba(0,0,0,0.15)]"
-                                    style={{
-                                      background:
-                                        b === 'NEW' ? '#2563eb'
-                                        : b === 'HIT' || b === 'EXCLUSIVE' ? '#111'
-                                        : b.includes('%') ? '#dc2626'
-                                        : '#1f2937',
-                                    }}
-                                  >
-                                    {b}
-                                  </span>
-                                ))}
-                              </div>
-                              <img
-                                src={it.images?.[0] || "/img/placeholder.png"}
-                                alt={it.name}
-                                width={600}
-                                height={450}
-                                className="max-h-full max-w-full object-contain transition-transform duration-300 group-hover:scale-[1.05]"
-                                loading="lazy"
-                                decoding="async"
-                              />
-                            </div>
-
-                            {/* Text zone with fixed height */}
-                            <div className="p-3 flex flex-col min-h-[80px]">
-                              <p className="text-sm font-semibold leading-snug line-clamp-2 mb-2 flex-grow">
-                                {it.name}
-                              </p>
-                              <div className="mt-auto flex items-baseline gap-2">
-                                {it?.oldPrice && Number(it.oldPrice) > Number(it.price) && (
-                                  <span className="text-[11px] text-gray-400 line-through">
-                                    {fmtPrice(it.oldPrice)} ₽
-                                  </span>
-                                )}
-                                <span className="text-sm font-semibold">
-                                  от {fmtPrice(it.price)} ₽
-                                </span>
-                              </div>
-                            </div>
-                          </a>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                );
-              })}
-            </section>
-          </div>
-        </div>
+        <section className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+          {products.map((product: any) => {
+            const imgSrc =
+              (Array.isArray(product?.images) && product.images[0]) ||
+              product?.imageUrl ||
+              "/img/placeholder.png";
+            return (
+              <a
+                key={product.id}
+                href={`/product/${product.id}`}
+                className="group border border-black/10 rounded-2xl overflow-hidden bg-white shadow-sm hover:shadow-md transition-transform hover:-translate-y-0.5"
+              >
+                <div className="relative w-full aspect-[4/3] bg-white">
+                  <Image
+                    src={imgSrc}
+                    alt={product.name || "Товар"}
+                    fill
+                    className="object-contain transition-transform duration-300 group-hover:scale-[1.04]"
+                    sizes="(max-width: 768px) 50vw, (max-width: 1200px) 25vw, 20vw"
+                    priority={false}
+                  />
+                </div>
+                <div className="p-3">
+                  <h2 className="font-semibold text-sm leading-snug line-clamp-2">
+                    {product.name}
+                  </h2>
+                  {product?.description && (
+                    <p className="text-xs text-gray-500 mt-1 line-clamp-2">
+                      {product.description}
+                    </p>
+                  )}
+                  <div className="mt-2 flex items-baseline gap-2">
+                    {product?.oldPrice &&
+                      Number(product.oldPrice) > Number(product.price) && (
+                        <span className="text-[11px] text-gray-400 line-through">
+                          {fmtPrice(product.oldPrice)} ₽
+                        </span>
+                      )}
+                    <span className="text-sm font-semibold">
+                      {fmtPrice(product.price)} ₽
+                    </span>
+                  </div>
+                </div>
+              </a>
+            );
+          })}
+        </section>
       </Container>
       {/* Footer */}
       <footer className="w-full bg-black text-white py-12 mt-16">
@@ -966,6 +945,28 @@ useEffect(() => {
             aria-modal="true"
             role="dialog"
           >
+            {/* compute promo items for the current slide (only Acne × Kappa) */}
+            {(() => {
+              const slide = slides[activeSlide];
+              const isAcnePromo = /acne\s*studios.*kappa/i.test(
+                (slide?.title || '') + ' ' + (slide?.modal?.title || '')
+              );
+
+              let promoItems: any[] = [];
+              if (isAcnePromo) {
+                promoItems = (catalog as any[])
+                  .filter((p: any) => Array.isArray(p?.brands) && p.brands.includes('Acne Studios') && p.brands.includes('Kappa'))
+                  .slice(0, 3);
+                if (!promoItems.length) {
+                  const ids = new Set([2001, 2002, 2003]);
+                  promoItems = (catalog as any[]).filter((p: any) => ids.has(Number(p?.id))).slice(0, 3);
+                }
+              }
+              // expose to outer scope via window property used right below (hacky but safe inside modal lifetime)
+              (window as any).__modalHasPromo = Boolean(promoItems.length);
+              (window as any).__modalPromoItems = promoItems;
+              return null;
+            })()}
             {/* Backdrop: full-page black + strong blur */}
             <div
               className="absolute inset-0 bg-black/55 backdrop-blur-lg supports-[backdrop-filter]:backdrop-blur-xl"
@@ -1018,18 +1019,15 @@ useEffect(() => {
                   </p>
                 </div>
 
-                <div className="absolute inset-0 bg-gradient-to-t from-white via-white/60 to-transparent" />
+                <div
+                  className={`absolute inset-0 bg-gradient-to-t ${
+                    (window as any).__modalHasPromo ? 'from-white via-white/60' : 'from-white/80 via-white/40'
+                  } to-transparent`}
+                />
 
-                {/* Promo strip: 3 товара, полуперекрывают границу хэдера и контента */}
                 {(() => {
-                  const slide = slides[activeSlide];
-                  const ctas = (slide?.modal?.ctas || []);
-                  const anchor = (ctas[0]?.hash || '').replace('#','');
-                  const key = (anchor && (['footwear','clothes','bags','accessories','fragrance','headwear'] as const).includes(anchor as any)) ? anchor : 'clothes';
-                  const pool = (byMain as any)[key] || [];
-                  const promo = pool.slice(0, 3);
+                  const promo: any[] = (window as any).__modalPromoItems || [];
                   if (!promo.length) return null;
-
                   return (
                     <div
                       className="absolute left-1/2 z-20 pointer-events-auto"
@@ -1057,21 +1055,15 @@ useEffect(() => {
                                 sizes="(max-width: 768px) 9rem, 12rem"
                                 priority
                               />
-                              {/* soft top highlight to match the mockup */}
                               <div className="pointer-events-none absolute inset-x-0 top-0 h-10 bg-gradient-to-b from-white/50 to-transparent" />
                             </a>
-                            {/* caption */}
                             <div className="mt-2 w-full px-1">
                               <p className="text-xs md:text-sm font-medium text-gray-900 line-clamp-1">{it.name}</p>
                               <div className="mt-0.5 flex items-baseline justify-center gap-2">
                                 {it?.oldPrice && Number(it.oldPrice) > Number(it.price) && (
-                                  <span className="text-[10px] md:text-xs text-gray-400 line-through">
-                                    {fmtPrice(it.oldPrice)} ₽
-                                  </span>
+                                  <span className="text-[10px] md:text-xs text-gray-400 line-through">{fmtPrice(it.oldPrice)} ₽</span>
                                 )}
-                                <span className="text-xs md:text-sm font-semibold text-black">
-                                  {fmtPrice(it.price)} ₽
-                                </span>
+                                <span className="text-xs md:text-sm font-semibold text-black">{fmtPrice(it.price)} ₽</span>
                               </div>
                             </div>
                           </div>
@@ -1083,7 +1075,7 @@ useEffect(() => {
               </div>
 
               {/* Body */}
-              <div className="p-6 md:p-8 pt-44 md:pt-52">
+              <div className={`p-6 md:p-8 ${ (window as any).__modalHasPromo ? 'pt-44 md:pt-52' : 'pt-8 md:pt-10' }`}>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-8">
                   <div className="space-y-3">
                     <h4 className="font-bold">Почему стоит заглянуть:</h4>
